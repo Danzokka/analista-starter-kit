@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 export default async function LogPage() {
   // Só admin vê o log geral.
   const session = await getSessionUser();
-  if (session && session.role !== "admin") redirect("/admin");
+  if (!session) redirect("/admin/login");
+  if (session.role !== "admin") redirect("/admin");
 
   const audit = await listAudit();
   return (

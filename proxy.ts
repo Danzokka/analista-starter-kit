@@ -4,15 +4,16 @@ import { SESSION_COOKIE } from "@/lib/session-cookie";
 
 /**
  * Gate leve do app inteiro: ler o manual agora exige login (progresso é por
- * pessoa). Só /admin/login e /convite/* são públicas. Roda no edge, então só
+ * pessoa). O login Microsoft também precisa de acesso público. Roda no edge, então só
  * checa PRESENÇA do cookie — a validação da assinatura e do papel acontece no
  * servidor (layout do site, AdminChrome e nas actions).
  */
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Rotas públicas: landing page, entrar e aceitar convite.
-  if (pathname === "/" || pathname === "/admin/login" || pathname.startsWith("/convite")) {
+  // Rotas públicas: página inicial e autenticação Microsoft.
+  if (pathname === "/api/sso/microsoft" || pathname === "/api/sso/microsoft/callback" ||
+      pathname === "/" || pathname === "/admin/login") {
     return NextResponse.next();
   }
 

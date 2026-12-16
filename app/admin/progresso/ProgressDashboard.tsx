@@ -151,8 +151,8 @@ export default function ProgressDashboard({
                   </span>
                 </div>
                 <span className="progress-last">
-                  {u.status === "invited" ? (
-                    <em>convite pendente</em>
+                  {u.status !== "active" ? (
+                    <em>{u.status === "disabled" ? "suspenso" : "vínculo pendente"}</em>
                   ) : (
                     `últ. ${formatDate(u.lastCompletedAt)}`
                   )}

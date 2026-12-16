@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 export default async function UsersAdminPage() {
   // AdminChrome já barra leitor/sem-sessão; aqui exigimos admin.
   const session = await getSessionUser();
-  if (session && session.role !== "admin") redirect("/admin");
+  if (!session) redirect("/admin/login");
+  if (session.role !== "admin") redirect("/admin");
 
   const [users, areas] = await Promise.all([listUsers(), getAreas()]);
   return (
@@ -22,6 +23,7 @@ export default async function UsersAdminPage() {
           name: u.name,
           role: u.role,
           status: u.status,
+          linked: Boolean(u.entraIdentity),
           createdAt: u.createdAt,
           onboardingTrack: u.onboardingTrack,
         }))}

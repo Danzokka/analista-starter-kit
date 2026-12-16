@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 
 export default async function ProgressDashboardPage() {
   const session = await getSessionUser();
-  if (session && session.role !== "admin") redirect("/admin");
+  if (!session) redirect("/admin/login");
+  if (session.role !== "admin") redirect("/admin");
 
   const [overview, areas] = await Promise.all([
     getProgressOverview(),

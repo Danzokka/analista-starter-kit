@@ -1,21 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useState, useTransition } from "react";
-import { Check } from "lucide-react";
+import { useState, useTransition } from "react";
 import {
-  createUserInvite,
-  regenerateInvite,
-  deleteUserAction,
+  changeAccessAction,
   changeUserRole,
   changeUserTrack,
-  type ActionState,
 } from "@/app/admin/actions";
-import { toast } from "@/lib/toast-store";
 import type { AreaMeta } from "@/lib/types";
 import ConfirmModal from "@/components/ConfirmModal";
 
-const initial: ActionState = {};
 
 type UserView = {
   id: string;
@@ -23,6 +17,7 @@ type UserView = {
   name: string;
   role: string;
   status: string;
+  linked: boolean;
   createdAt: string;
   onboardingTrack: string;
 };
@@ -33,38 +28,6 @@ const ROLE_LABEL: Record<string, string> = {
   leitor: "Leitor",
 };
 
-function InviteLink({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="invite-link">
-      <span className="invite-link-label">
-        Link de convite gerado — envie pra pessoa:
-      </span>
-      <div className="invite-link-row">
-        <input readOnly value={url} onFocus={(e) => e.target.select()} />
-        <button
-          type="button"
-          className="trail-btn"
-          onClick={async () => {
-            await navigator.clipboard.writeText(url);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1800);
-          }}
-          style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
-        >
-          {copied ? (
-            <>
-              <Check size={13} strokeWidth={3} /> Copiado
-            </>
-          ) : (
-            "Copiar"
-          )}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export default function UsersManager({
   users,
   currentUserId,
@@ -74,13 +37,8 @@ export default function UsersManager({
   currentUserId: string;
   areas: AreaMeta[];
 }) {
-  const [createState, createAction, creating] = useActionState(
-    createUserInvite,
-    initial,
-  );
-  const [regenState, regenAction] = useActionState(regenerateInvite, initial);
   const [trackFilter, setTrackFilter] = useState<string>("all");
-  const [pendingDelete, setPendingDelete] = useState<UserView | null>(null);
+  const [pendingSuspension, setPendingSuspension] = useState<UserView | null>(null);
   const [, startTransition] = useTransition();
 
   const filteredUsers = users.filter((u) => {
@@ -91,16 +49,6 @@ export default function UsersManager({
   const areaName = (slug: string) =>
     areas.find((a) => a.slug === slug)?.name ?? slug;
 
-  useEffect(() => {
-    if (createState.ok) toast.success("Convite criado.");
-    else if (createState.error) toast.error(createState.error);
-  }, [createState]);
-
-  useEffect(() => {
-    if (regenState.ok) toast.success("Novo link de convite gerado.");
-    else if (regenState.error) toast.error(regenState.error);
-  }, [regenState]);
-
   return (
     <>
       <div className="admin-intro">
@@ -109,62 +57,9 @@ export default function UsersManager({
         </Link>
         <h1>Usuários</h1>
         <p>
-          Crie acessos por convite. A pessoa abre o link, define a própria senha
-          e entra. Admin gerencia usuários e edita; Editor só edita o conteúdo;
-          Leitor só visualiza.
+          O primeiro acesso pelo Microsoft 365 cria um leitor. Gerencie perfis e áreas aqui.
         </p>
       </div>
-
-      {/* Novo convite */}
-      <form action={createAction} className="trail-create" key={users.length}>
-        <div className="trail-create-fields">
-          <label className="field field-grow">
-            <span>E-mail</span>
-            <input
-              name="email"
-              type="email"
-              placeholder="pessoa@citiesoft.com"
-              required
-            />
-          </label>
-          <label className="field field-grow">
-            <span>Nome</span>
-            <input name="name" placeholder="Nome da pessoa" />
-          </label>
-          <label className="field field-sm">
-            <span>Papel</span>
-            <select name="role" defaultValue="editor">
-              <option value="admin">Admin</option>
-              <option value="editor">Editor</option>
-              <option value="leitor">Leitor</option>
-            </select>
-          </label>
-          <label className="field field-sm">
-            <span>Área</span>
-            <select name="onboardingTrack" defaultValue={areas[0]?.slug ?? ""}>
-              {areas.map((a) => (
-                <option key={a.slug} value={a.slug}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button type="submit" className="btn-complete" disabled={creating}>
-            {creating ? "Criando…" : "Criar convite"}
-          </button>
-        </div>
-        {createState.error && (
-          <span className="admin-error">{createState.error}</span>
-        )}
-        {createState.inviteUrl && <InviteLink url={createState.inviteUrl} />}
-      </form>
-
-      {regenState.inviteUrl && (
-        <div className="trail-create">
-          <InviteLink url={regenState.inviteUrl} />
-        </div>
-      )}
-      {regenState.error && <p className="admin-error">{regenState.error}</p>}
 
       {/* Filtros de área */}
       <div className="admin-nav-tabs" style={{ marginBottom: "20px", width: "fit-content" }}>
@@ -251,33 +146,25 @@ export default function UsersManager({
                   )}
                   <span
                     className={`user-status ${
-                      u.status === "active" ? "is-active" : "is-invited"
+                      u.linked && u.status === "active" ? "is-active" : "is-invited"
                     }`}
                   >
-                    {u.status === "active" ? "Ativo" : "Convite pendente"}
+                    {u.linked && u.status === "active" ? "Ativo" : u.status === "disabled" ? "Suspenso" : "Vínculo pendente"}
                   </span>
 
                   <div className="trail-admin-actions">
-                    {u.status === "invited" && (
-                      <form action={regenAction}>
-                        <input type="hidden" name="id" value={u.id} />
-                        <button type="submit" className="trail-btn">
-                          Gerar link
-                        </button>
-                      </form>
-                    )}
                     <button
                       type="button"
                       className="trail-btn trail-btn-danger"
-                      disabled={isSelf}
-                      onClick={() => setPendingDelete(u)}
+                      disabled={isSelf || u.status === "invited"}
+                      onClick={() => setPendingSuspension(u)}
                       title={
                         isSelf
-                          ? "Você não pode remover o próprio acesso"
-                          : "Remover acesso"
+                          ? "Você não pode suspender o próprio acesso"
+                          : u.status === "disabled" ? "Reativar acesso" : "Suspender acesso"
                       }
                     >
-                      Remover
+                      {u.status === "disabled" ? "Reativar" : "Suspender"}
                     </button>
                   </div>
                 </div>
@@ -288,26 +175,26 @@ export default function UsersManager({
       </div>
 
       <ConfirmModal
-        open={pendingDelete !== null}
-        title="Remover acesso"
+        open={pendingSuspension !== null}
+        title={pendingSuspension?.status === "disabled" ? "Reativar acesso" : "Suspender acesso"}
         message={
           <>
-            Remover o acesso de <strong>{pendingDelete?.email}</strong>? A pessoa
-            perde o login; o histórico de progresso é apagado.
+            {pendingSuspension?.status === "disabled" ? "Reativar" : "Suspender"} o acesso de <strong>{pendingSuspension?.email}</strong>? O progresso será preservado.
           </>
         }
-        confirmLabel="Remover"
+        confirmLabel={pendingSuspension?.status === "disabled" ? "Reativar" : "Suspender"}
         danger
         onConfirm={() => {
-          const u = pendingDelete;
+          const u = pendingSuspension;
           if (!u) return;
-          startTransition(() => {
+          startTransition(async () => {
             const fd = new FormData();
             fd.set("id", u.id);
-            deleteUserAction(fd);
+            fd.set("access", u.status === "disabled" ? "active" : "disabled");
+            await changeAccessAction(fd);
           });
         }}
-        onClose={() => setPendingDelete(null)}
+        onClose={() => setPendingSuspension(null)}
       />
     </>
   );

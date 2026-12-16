@@ -1,105 +1,80 @@
 import "server-only";
-import {
-  createHmac,
-  scryptSync,
-  randomBytes,
-  timingSafeEqual,
-} from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
+import { and, eq, gt, lte } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { ssoSessions, users } from "@/lib/db/schema";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
-
-/**
- * Autenticação própria da área /admin. Cada pessoa entra com a própria conta
- * (e-mail + senha); a sessão é um token assinado (HMAC) guardado num cookie
- * httpOnly. Sem dependências externas — só node:crypto.
- *
- * Substituiu a senha compartilhada interina. Microsoft/Entra (Clerk) fica como
- * evolução futura: trocaria só este arquivo + o login.
- */
+import { settings, type finish } from "@/lib/entra";
 
 export type Role = "admin" | "editor" | "leitor";
-export { SESSION_COOKIE };
-
-const MAX_AGE = 60 * 60 * 24 * 7; // 7 dias
-
-function secret(): string {
-  const s = process.env.ADMIN_SESSION_SECRET;
-  if (!s) throw new Error("ADMIN_SESSION_SECRET não definida");
-  return s;
-}
-
-// ── Senha (scrypt + salt aleatório) ───────────────────────────────────────
-export function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
-}
-
-export function verifyPassword(password: string, stored: string | null): boolean {
-  if (!stored) return false;
-  const [salt, hash] = stored.split(":");
-  if (!salt || !hash) return false;
-  const expected = Buffer.from(hash, "hex");
-  const actual = scryptSync(password, salt, 64);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
-// ── Token de sessão (stateless, assinado) ─────────────────────────────────
 export interface SessionUser {
   uid: string;
   email: string;
   role: Role;
 }
 
-function sign(body: string): string {
-  return createHmac("sha256", secret()).update(body).digest("base64url");
-}
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+const validRole = (value: string): value is Role =>
+  value === "admin" || value === "editor" || value === "leitor";
 
-export function signSession(user: SessionUser): string {
-  const payload = { ...user, exp: Date.now() + MAX_AGE * 1000 };
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `${body}.${sign(body)}`;
-}
+type Profile = NonNullable<Awaited<ReturnType<typeof finish>>>;
 
-export function readSession(token: string | undefined): SessionUser | null {
-  if (!token) return null;
-  const [body, sig] = token.split(".");
-  if (!body || !sig) return null;
-  const expected = sign(body);
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(body, "base64url").toString());
-    if (typeof data.exp !== "number" || data.exp < Date.now()) return null;
-    return { uid: data.uid, email: data.email, role: data.role };
-  } catch {
-    return null;
+export async function startSession(profile: Profile): Promise<boolean> {
+  const { identity, email, name, expires } = profile;
+  const maxAge = Math.min(3600, Math.floor(expires - Date.now() / 1000));
+  if (!Number.isFinite(maxAge) || maxAge <= 0) return false;
+
+  // O e-mail nunca seleciona uma conta. Conflitos exigem conferência manual.
+  const lookup = () => db.select({ id: users.id, role: users.role, status: users.status })
+    .from(users).where(eq(users.entraIdentity, identity)).limit(1);
+  let [user] = await lookup();
+  if (!user && email) {
+    await db.insert(users).values({
+      id: randomUUID(), entraIdentity: identity, email, name: name || email,
+      role: "leitor", status: "active", createdAt: new Date().toISOString(),
+    }).onConflictDoNothing();
+    [user] = await lookup();
   }
+  if (!user || user.status !== "active" || !validRole(user.role)) return false;
+
+  const store = await cookies();
+  const token = randomBytes(32).toString("base64url");
+  const previous = store.get(SESSION_COOKIE)?.value;
+  const now = new Date();
+  await db.batch([
+    db.delete(ssoSessions).where(lte(ssoSessions.expiresAt, now)),
+    db.delete(ssoSessions).where(eq(ssoSessions.digest, digest(previous ?? ""))),
+    db.insert(ssoSessions).values({
+      digest: digest(token), userId: user.id, identity,
+      expiresAt: new Date(now.getTime() + maxAge * 1000),
+    }),
+  ]);
+  store.set(SESSION_COOKIE, token, {
+    httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production",
+    path: "/", maxAge,
+  });
+  return true;
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
-  const store = await cookies();
-  return readSession(store.get(SESSION_COOKIE)?.value);
-}
-
-export async function setSession(user: SessionUser): Promise<void> {
-  const store = await cookies();
-  store.set(SESSION_COOKIE, signSession(user), {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: MAX_AGE,
-  });
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const config = settings();
+  if (!token || !config || !/^[\w-]{43}$/.test(token)) return null;
+  const [row] = await db.select({
+    uid: users.id, email: users.email, role: users.role, identity: ssoSessions.identity,
+  }).from(ssoSessions).innerJoin(users, eq(users.id, ssoSessions.userId))
+    .where(and(eq(ssoSessions.digest, digest(token)), gt(ssoSessions.expiresAt, new Date()),
+      eq(users.status, "active"), eq(users.entraIdentity, ssoSessions.identity))).limit(1);
+  if (!row || !row.identity.startsWith(config.tenant + ":") || !validRole(row.role)) return null;
+  return { uid: row.uid, email: row.email, role: row.role };
 }
 
 export async function clearSession(): Promise<void> {
   const store = await cookies();
-  store.delete(SESSION_COOKIE);
-}
-
-// Token de convite (URL-safe).
-export function newInviteToken(): string {
-  return randomBytes(24).toString("base64url");
+  const token = store.get(SESSION_COOKIE)?.value;
+  if (token) await db.delete(ssoSessions).where(eq(ssoSessions.digest, digest(token)));
+  store.set(SESSION_COOKIE, "", {
+    path: "/", maxAge: 0, secure: process.env.NODE_ENV === "production", httpOnly: true, sameSite: "lax",
+  });
 }

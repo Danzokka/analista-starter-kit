@@ -1,6 +1,6 @@
 "use server";
 
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { PREVIEW_AREA_COOKIE } from "@/lib/session-cookie";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -20,24 +20,17 @@ import {
 } from "@/lib/db/schema";
 import { quizExists } from "@/lib/quizzes";
 import {
-  verifyPassword,
-  hashPassword,
-  setSession,
   clearSession,
   getSessionUser,
   type Role,
 } from "@/lib/auth";
 import {
   requireRole,
-  getUserByEmail,
   getUserById,
-  createInvite,
-  resetInvite,
-  acceptInvite,
-  deleteUser,
+  suspendUser,
+  restoreUser,
   setUserRole,
   setUserProfile,
-  setUserPassword,
   countAdmins,
   setUserTrack,
 } from "@/lib/users";
@@ -51,8 +44,6 @@ import { slugify } from "@/lib/slug";
 export type ActionState = {
   error?: string;
   ok?: boolean;
-  inviteUrl?: string;
-  redirectTo?: string;
 };
 
 const ROLES: Role[] = ["admin", "editor", "leitor"];
@@ -95,14 +86,6 @@ export async function setPreviewArea(areaSlug: string): Promise<void> {
   }
 }
 
-async function origin(): Promise<string> {
-  const h = await headers();
-  const host = h.get("host") ?? "localhost:3000";
-  const proto =
-    host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https";
-  return `${proto}://${host}`;
-}
-
 async function trailExists(slug: string): Promise<boolean> {
   const [row] = await db
     .select({ slug: trails.slug })
@@ -126,59 +109,6 @@ function revalidateTrails() {
   revalidatePath("/");
   revalidatePath("/admin");
   revalidatePath("/admin/trilhas");
-}
-
-const loginAttempts = new Map<string, { count: number; lockUntil: number }>();
-
-function isRateLimited(email: string): boolean {
-  const attempt = loginAttempts.get(email);
-  if (!attempt) return false;
-  if (Date.now() < attempt.lockUntil) return true;
-  return false;
-}
-
-function recordFailure(email: string) {
-  const attempt = loginAttempts.get(email) ?? { count: 0, lockUntil: 0 };
-  attempt.count += 1;
-  if (attempt.count >= 5) {
-    attempt.lockUntil = Date.now() + 60 * 1000 * 15; // 15 minutos
-  }
-  loginAttempts.set(email, attempt);
-}
-
-function recordSuccess(email: string) {
-  loginAttempts.delete(email);
-}
-
-export async function login(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const password = String(formData.get("password") ?? "");
-  if (!email || !password) return { error: "Informe e-mail e senha." };
-
-  if (isRateLimited(email)) {
-    return { error: "Muitas tentativas falhas. Conta bloqueada temporariamente por 15 minutos." };
-  }
-
-  const user = await getUserByEmail(email);
-  // Mensagem genérica de propósito (não revela se o e-mail existe).
-  if (!user || user.status !== "active" || !verifyPassword(password, user.passwordHash)) {
-    recordFailure(email);
-    return { error: "E-mail ou senha incorretos." };
-  }
-
-  recordSuccess(email);
-
-  await setSession({
-    uid: user.id,
-    email: user.email,
-    role: user.role as Role,
-  });
-  // Não redireciona no servidor: devolve sucesso para o cliente salvar a
-  // credencial (Credential Management API → autofill/Touch ID) e então navegar.
-  return { ok: true, redirectTo: "/inicio?welcome=1" };
 }
 
 export async function logout() {
@@ -364,35 +294,6 @@ export async function updateOwnProfile(
   await logAction("profile.update", name);
   revalidatePath("/");
   revalidatePath("/conta");
-  return { ok: true };
-}
-
-/** A própria pessoa troca a senha — exige a atual, já logada. */
-export async function changeOwnPassword(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  const session = await getSessionUser();
-  if (!session) return { error: "Sessão expirada. Faça login de novo." };
-
-  const currentPassword = String(formData.get("currentPassword") ?? "");
-  const newPassword = String(formData.get("newPassword") ?? "");
-  const confirmPassword = String(formData.get("confirmPassword") ?? "");
-
-  const user = await getUserById(session.uid);
-  if (!user) return { error: "Sessão expirada. Faça login de novo." };
-  if (!verifyPassword(currentPassword, user.passwordHash))
-    return { error: "Senha atual incorreta." };
-
-  if (newPassword.length < 8)
-    return { error: "A nova senha precisa ter ao menos 8 caracteres." };
-  if (newPassword !== confirmPassword)
-    return { error: "As senhas não conferem." };
-  if (newPassword === currentPassword)
-    return { error: "A nova senha precisa ser diferente da atual." };
-
-  await setUserPassword(session.uid, hashPassword(newPassword));
-  await logAction("profile.password_change");
   return { ok: true };
 }
 
@@ -1023,44 +924,6 @@ export async function deleteChapter(formData: FormData) {
 // Usuários — sistema de acesso interno (/admin/usuarios). Só Admin gerencia.
 // ──────────────────────────────────────────────────────────────────────────
 
-/** Cria um convite e devolve o link pra você enviar à pessoa. */
-export async function createUserInvite(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  if (!(await requireRole("admin")))
-    return { error: "Só administradores criam acessos." };
-
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const name = String(formData.get("name") ?? "").trim();
-  const role = String(formData.get("role") ?? "") as Role;
-  const onboardingTrack = String(formData.get("onboardingTrack") ?? "negocios").trim();
-
-  if (!email || !email.includes("@")) return { error: "E-mail inválido." };
-  if (!ROLES.includes(role)) return { error: "Papel inválido." };
-  if (await getUserByEmail(email))
-    return { error: "Já existe um acesso com esse e-mail." };
-
-  const token = await createInvite({ email, name, role, onboardingTrack });
-  await logAction("user.invite", name || email, `papel: ${role}`);
-  revalidatePath("/admin/usuarios");
-  return { ok: true, inviteUrl: `${await origin()}/convite/${token}` };
-}
-
-/** Gera um novo link de convite (caso o anterior tenha vencido/sumido). */
-export async function regenerateInvite(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  if (!(await requireRole("admin")))
-    return { error: "Só administradores criam acessos." };
-  const id = String(formData.get("id") ?? "");
-  const token = await resetInvite(id);
-  if (!token) return { error: "Esse acesso já foi ativado ou não existe." };
-  revalidatePath("/admin/usuarios");
-  return { ok: true, inviteUrl: `${await origin()}/convite/${token}` };
-}
-
 export async function changeUserRole(formData: FormData) {
   if (!(await requireRole("admin"))) return;
   const id = String(formData.get("id") ?? "");
@@ -1105,40 +968,27 @@ export async function changeUserTrack(formData: FormData) {
   revalidatePath("/admin/usuarios");
 }
 
-export async function deleteUserAction(formData: FormData) {
+export async function changeAccessAction(formData: FormData) {
   if (!(await requireRole("admin"))) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
 
   const session = await getSessionUser();
-  if (session?.uid === id) return; // não se auto-remove (evita lockout)
+  if (session?.uid === id) return; // não se autobloqueia (evita lockout)
 
   const target = await getUserById(id);
-  if (target?.role === "admin" && (await countAdmins()) <= 1) return; // mantém ao menos 1 admin
+  if (target?.status === "active" && target.role === "admin" && (await countAdmins()) <= 1) return; // mantém ao menos 1 admin
 
-  await deleteUser(id);
-  await logAction("user.delete", target?.name || target?.email || id);
+  if (!target) return;
+  const access = formData.get("access");
+  if (access === "active" && target.status === "disabled") {
+    await restoreUser(id);
+    await logAction("user.restore", target.name || target.email);
+  } else if (access === "disabled" && target.status === "active") {
+    await suspendUser(id);
+    await logAction("user.suspend", target.name || target.email);
+  }
   revalidatePath("/admin/usuarios");
-}
-
-/** A pessoa convidada define a própria senha e já entra logada. */
-export async function acceptInviteAction(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  const token = String(formData.get("token") ?? "");
-  const password = String(formData.get("password") ?? "");
-  const confirm = String(formData.get("confirm") ?? "");
-
-  if (password.length < 8)
-    return { error: "A senha precisa ter ao menos 8 caracteres." };
-  if (password !== confirm) return { error: "As senhas não conferem." };
-
-  const user = await acceptInvite(token, password);
-  if (!user) return { error: "Convite inválido ou expirado." };
-
-  await setSession({ uid: user.id, email: user.email, role: user.role as Role });
-  redirect("/inicio?welcome=1");
 }
 
 export async function moveTrail(formData: FormData) {

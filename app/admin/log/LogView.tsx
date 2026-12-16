@@ -15,6 +15,8 @@ const ACTION_LABEL: Record<string, string> = {
   "profile.update": "Atualizou o perfil",
   "user.invite": "Convidou usuário",
   "user.role": "Mudou papel de usuário",
+  "user.restore": "Reativou acesso",
+  "user.suspend": "Suspendeu acesso",
   "user.delete": "Removeu usuário",
 };
 

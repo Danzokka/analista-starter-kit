@@ -3,7 +3,7 @@
  * node:crypto) porque o `proxy.ts` roda no edge e só precisa do nome — não
  * pode importar o lib/auth, que usa APIs de Node.
  */
-export const SESSION_COOKIE = "ask_session";
+export const SESSION_COOKIE = process.env.NODE_ENV === "production" ? "__Host-ask-sso" : "ask_sso";
 
 /**
  * Cookie do modo "Visualizando como" (preview de área do admin/editor).

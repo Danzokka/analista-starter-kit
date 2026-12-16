@@ -1,5 +1,6 @@
 import {
   pgTable,
+  timestamp,
   text,
   integer,
   primaryKey,
@@ -75,9 +76,6 @@ export const chapters = pgTable("chapters", {
 });
 
 /**
- * Usuários da área interna. Sistema de acesso próprio (substitui a senha
- * compartilhada). `passwordHash` fica nulo enquanto o convite não foi aceito;
- * `inviteToken` destrava a página onde a pessoa define a própria senha.
  * Papéis: 'admin' (gerencia usuários + edita), 'editor' (edita), 'leitor'.
  */
 export const users = pgTable("users", {
@@ -86,10 +84,11 @@ export const users = pgTable("users", {
   name: text("name").notNull().default(""),
   avatarUrl: text("avatar_url").notNull().default(""),
   role: text("role").notNull(),
+  entraIdentity: text("entra_identity").unique("users_entra_identity_key"),
   passwordHash: text("password_hash"),
   inviteToken: text("invite_token"),
   inviteExpiresAt: text("invite_expires_at"),
-  status: text("status").notNull(), // 'invited' | 'active'
+  status: text("status").notNull(), // 'invited' | 'active' | 'disabled'
   createdAt: text("created_at").notNull(),
   onboardingTrack: text("onboarding_track").notNull().default("negocios"),
 });
@@ -271,3 +270,10 @@ export type SettingRow = typeof settings.$inferSelect;
 export type AuditRow = typeof auditLog.$inferSelect;
 export type ChapterVersionRow = typeof chapterVersions.$inferSelect;
 export type NewChapterVersionRow = typeof chapterVersions.$inferInsert;
+
+export const ssoSessions = pgTable("sso_sessions", {
+  digest: text("digest").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  identity: text("identity").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
