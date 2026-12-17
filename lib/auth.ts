@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { and, eq, gt, lte } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { ssoSessions, users } from "@/lib/db/schema";
+import { areas, ssoSessions, users } from "@/lib/db/schema";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { settings, type finish } from "@/lib/entra";
 
@@ -22,6 +22,11 @@ type Profile = NonNullable<Awaited<ReturnType<typeof finish>>>;
 
 export async function startSession(profile: Profile): Promise<boolean> {
   const { identity, email, name, expires } = profile;
+  // Área vinda do grupo do Entra só vale se existir no banco; senão mantém o padrão.
+  const [known] = profile.area
+    ? await db.select({ slug: areas.slug }).from(areas).where(eq(areas.slug, profile.area)).limit(1)
+    : [];
+  const area = known?.slug;
   const maxAge = Math.min(3600, Math.floor(expires - Date.now() / 1000));
   if (!Number.isFinite(maxAge) || maxAge <= 0) return false;
 
@@ -33,10 +38,13 @@ export async function startSession(profile: Profile): Promise<boolean> {
     await db.insert(users).values({
       id: randomUUID(), entraIdentity: identity, email, name: name || email,
       role: "leitor", status: "active", createdAt: new Date().toISOString(),
+      ...(area && { onboardingTrack: area }),
     }).onConflictDoNothing();
     [user] = await lookup();
   }
   if (!user || user.status !== "active" || !validRole(user.role)) return false;
+  // O grupo do Entra é a fonte da área: sincroniza a cada login.
+  if (area) await db.update(users).set({ onboardingTrack: area }).where(eq(users.id, user.id));
 
   const store = await cookies();
   const token = randomBytes(32).toString("base64url");

@@ -55,6 +55,19 @@ test("nega tenant, objeto ou autorização inválidos", async () => {
     assert.equal(await simulate(claims), null);
   }
 });
+test("grupos mapeados definem acesso e área", async () => {
+  const dev = "44444444-4444-4444-4444-444444444444", infra = "55555555-5555-5555-5555-555555555555";
+  const g = settings({ ...env, ENTRA_GROUP_AREAS: JSON.stringify({ [dev]: "dev", [infra]: "infra" }) })!;
+  assert.deepEqual(g.groupAreas, { [dev]: "dev", [infra]: "infra" });
+  assert.equal(settings({ ...env, ENTRA_GROUP_AREAS: "{ruim" }), null);
+  Object.assign(s, { groupAreas: g.groupAreas });
+  try {
+    assert.equal((await simulate({ groups: [infra.toUpperCase()], roles: undefined }))?.area, "infra");
+    for (const claims of [{ groups: [] }, { groups: ["66666666-6666-6666-6666-666666666666"] }, { groups: undefined }]) {
+      assert.equal(await simulate({ roles: undefined, ...claims }), null);
+    }
+  } finally { Object.assign(s, { groupAreas: {} }); }
+});
 test("aceita UPN como contato sem usá-lo como identificador", async () => {
   const profile = await simulate({email: undefined, preferred_username: "UPN@example.invalid"});
   assert.equal(profile?.email, "upn@example.invalid");
