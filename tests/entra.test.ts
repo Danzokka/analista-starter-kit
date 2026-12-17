@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import * as oidc from "openid-client";
-import { begin, finish, settings } from "../lib/entra";
+import { begin, finish, hostMatches, settings } from "../lib/entra";
 
 const tenant = "11111111-1111-1111-1111-111111111111";
 const client = "22222222-2222-2222-2222-222222222222";
@@ -79,4 +79,10 @@ test("rejeita estado, nonce, audiência, emissor e assinatura inválidos", async
   await assert.rejects(simulate({aud:"wrong"}));
   await assert.rejects(simulate({iss:"https://other.example"}));
   await assert.rejects(simulate({}, false, true));
+});
+
+test("origem vem do Host repassado pelo proxy", () => {
+  assert.equal(hostMatches(new Headers({ host: "app.example" }), s), true);
+  assert.equal(hostMatches(new Headers({ host: "pod-1:3000", "x-forwarded-host": "app.example" }), s), true);
+  assert.equal(hostMatches(new Headers({ host: "pod-1:3000" }), s), false);
 });

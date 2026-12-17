@@ -42,6 +42,11 @@ function parseGroupAreas(raw?: string): Record<string, string> | null {
 
 type Settings = NonNullable<ReturnType<typeof settings>>;
 
+// Atrás do proxy, nextUrl.origin sai com o HOSTNAME do pod; vale o Host que o Traefik repassa.
+export function hostMatches(headers: Headers, s: Settings) {
+  return (headers.get("x-forwarded-host") ?? headers.get("host")) === new URL(s.origin).host;
+}
+
 export async function provider(s: Settings) {
   const issuer = new URL(`https://login.microsoftonline.com/${s.tenant}/v2.0`);
   const config = await oidc.discovery(issuer, s.client, { id_token_signed_response_alg: "RS256" },

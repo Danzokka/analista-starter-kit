@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { begin, flowCookie, provider, settings } from "@/lib/entra";
+import { begin, flowCookie, hostMatches, provider, settings } from "@/lib/entra";
 
 export async function GET(request: NextRequest) {
   const s = settings();
-  if (!s || request.nextUrl.origin !== s.origin) return new NextResponse(null, { status: 404 });
+  if (!s || !hostMatches(request.headers, s)) return new NextResponse(null, { status: 404 });
   try {
     const { url, flow } = await begin(await provider(s), s.origin);
     const response = NextResponse.redirect(url);

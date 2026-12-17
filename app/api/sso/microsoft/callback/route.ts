@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { finish, flowCookie, provider, settings } from "@/lib/entra";
+import { finish, flowCookie, hostMatches, provider, settings } from "@/lib/entra";
 import { startSession } from "@/lib/auth";
 
 export async function GET(request: NextRequest) {
   const s = settings();
-  if (!s || request.nextUrl.origin !== s.origin) return new NextResponse(null, { status: 404 });
+  if (!s || !hostMatches(request.headers, s)) return new NextResponse(null, { status: 404 });
   const redirect = (path: string) => {
     const response = NextResponse.redirect(new URL(path, s.origin));
     response.headers.set("Cache-Control", "no-store");
